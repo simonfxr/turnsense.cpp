@@ -5,3 +5,4 @@ models/*
 *.gguf
 __pycache__/
 *.pyc
+/scripts/publish.sh

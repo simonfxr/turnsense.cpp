@@ -1,0 +1,7 @@
+TurnSense.cpp GGUF model artifacts
+
+Derived from the TurnSense model by Latisha Besariani Hendra:
+https://huggingface.co/latishab/turnsense
+
+The artifacts contain deterministic format conversion, LoRA merging, and
+selective Q8_0 quantization changes. See README.md for exact provenance.

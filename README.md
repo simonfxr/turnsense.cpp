@@ -1,5 +1,7 @@
 # TurnSense.cpp
 
+[![CI](https://github.com/simonfxr/turnsense.cpp/actions/workflows/ci.yml/badge.svg)](https://github.com/simonfxr/turnsense.cpp/actions/workflows/ci.yml)
+
 A production C/C++ runtime for [TurnSense](https://github.com/latishab/turnsense),
 a semantic end-of-utterance detector for voice agents. It converts the upstream
 FP32 ONNX model to deterministic GGUF and runs a model-specific native graph
