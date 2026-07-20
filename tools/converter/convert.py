@@ -2,17 +2,14 @@
 """
 turnsense ONNX-to-GGUF converter.
 
-Converts a turnsense LoRA-finetuned ONNX model (SmolLM2-135M architecture)
-to GGUF v3 format with merged LoRA weights.
-
-Supports:
-  --type f32   : FP32 weights (from model_preprocessed.onnx)
-  --type q8_0  : Q8_0 quantized weights (quantize merged FP32 from either source)
+Converts the canonical turnsense LoRA-finetuned F32 ONNX model
+(SmolLM2-135M architecture) to F32 GGUF v3 with merged LoRA weights.
 
 Usage:
-  python -m tools.converter.convert --model-dir models/ --type f32 --output model.gguf
-  python -m tools.converter.convert --model-dir models/ --type q8_0 --output model_q8.gguf
-  python -m tools.converter.convert --model-dir models/ --type q8_0 --source quantized --output model_q8.gguf
+  python -m tools.converter.convert --model-dir models/ --output model.gguf
+
+Quantized GGUF files must be produced from this canonical F32 GGUF with the
+native turnsense_quantize tool, which uses upstream ggml quantization.
 """
 
 import argparse
@@ -30,15 +27,9 @@ from .onnx_parser import (
     OnnxModelParser, N_LAYERS, HIDDEN_SIZE, INTERMEDIATE_SIZE,
     NUM_HEADS, NUM_KV_HEADS, HEAD_DIM, VOCAB_SIZE, NUM_LABELS, PROJ_SHAPES,
 )
-from .gguf_writer import (
-    GGUFWriter, GGML_TYPE_F32, GGML_TYPE_Q8_0,
-)
-from .quantize import quantize_q8_0_fast
+from .gguf_writer import GGUFWriter, GGML_TYPE_F32
 
-PINNED_SOURCE_HASHES = {
-    "preprocessed": "ef6f383f3b15d3ff1477d690aed80dbfc7915f121f975457feef08b4b02804ba",
-    "quantized": "a423adf55f5f33cf4ee9e3fe73ec133d0106affae3aa14693417b4a1c79e2df8",
-}
+PINNED_SOURCE_HASH = "ef6f383f3b15d3ff1477d690aed80dbfc7915f121f975457feef08b4b02804ba"
 PINNED_TOKENIZER_HASH = (
     "f41789312f1e8ba7c3d23aed1506bafa29e298c0061d9c6bdc002bde3ef620b3"
 )
@@ -179,12 +170,12 @@ def write_tokenizer_metadata(writer: GGUFWriter, model_dir: str):
     print(f"  Special tokens: BOS={bos_id} EOS={eos_id} UNK={unk_id} PAD={pad_id}")
 
 
-def write_architecture_metadata(writer: GGUFWriter, source_hash: str, source_variant: str, quant_type: str):
+def write_architecture_metadata(writer: GGUFWriter, source_hash: str):
     """Write model architecture metadata."""
     writer.add_kv_str("general.architecture", "turnsense")
     writer.add_kv_str("general.name", "turnsense-v1")
     writer.add_kv_str("general.description", "TurnSense end-of-utterance classifier (SmolLM2-135M + LoRA)")
-    writer.add_kv_u32("general.file_type", 0 if quant_type == "f32" else 7)  # 0=F32, 7=Q8_0
+    writer.add_kv_u32("general.file_type", 0)
     writer.add_kv_u32("turnsense.file_version", 1)
 
     # Architecture parameters
@@ -207,16 +198,14 @@ def write_architecture_metadata(writer: GGUFWriter, source_hash: str, source_var
 
     # Source provenance
     writer.add_kv_str("general.source.hash_sha256", source_hash)
-    writer.add_kv_str("general.source.variant", source_variant)
+    writer.add_kv_str("general.source.variant", "fp32-onnx")
     writer.add_kv_str("general.source.revision", "1ddc8f679abf3d9a42a93373b0e709f0c9d7fe63")
-    writer.add_kv_str("general.quantization", quant_type)
+    writer.add_kv_str("general.quantization", "f32")
 
 
 def convert(
     model_dir: str,
     output_path: str,
-    quant_type: str = "f32",
-    source: str = "auto",
     allow_unpinned: bool = False,
 ):
     """
@@ -225,44 +214,22 @@ def convert(
     Args:
         model_dir: Directory containing ONNX model + tokenizer files
         output_path: Output GGUF file path
-        quant_type: "f32" or "q8_0"
-        source: "preprocessed", "quantized", or "auto"
     """
     start_time = time.time()
 
-    # Determine source ONNX file
-    fp32_path = os.path.join(model_dir, "model_preprocessed.onnx")
-    quant_path = os.path.join(model_dir, "model_quantized.onnx")
-
-    if source == "auto":
-        if quant_type == "f32":
-            source = "preprocessed"
-        else:
-            # For Q8_0 output, prefer quantized source if available
-            source = "quantized" if os.path.exists(quant_path) else "preprocessed"
-
-    if source == "preprocessed":
-        onnx_path = fp32_path
-        is_quantized = False
-    elif source == "quantized":
-        onnx_path = quant_path
-        is_quantized = True
-    else:
-        raise ValueError(f"Unknown source: {source}")
+    onnx_path = os.path.join(model_dir, "model_preprocessed.onnx")
 
     if not os.path.exists(onnx_path):
         raise FileNotFoundError(f"ONNX model not found: {onnx_path}")
 
-    source_variant = f"{'quantized' if is_quantized else 'fp32'}-onnx"
     source_hash = compute_file_sha256(onnx_path)
     tokenizer_hash = compute_file_sha256(
         os.path.join(model_dir, "tokenizer.json"))
     if not allow_unpinned:
-        expected_source_hash = PINNED_SOURCE_HASHES[source]
-        if source_hash != expected_source_hash:
+        if source_hash != PINNED_SOURCE_HASH:
             raise ValueError(
                 f"source model SHA-256 mismatch: expected "
-                f"{expected_source_hash}, got {source_hash}; use "
+                f"{PINNED_SOURCE_HASH}, got {source_hash}; use "
                 f"--allow-unpinned only for an intentionally compatible model")
         if tokenizer_hash != PINNED_TOKENIZER_HASH:
             raise ValueError(
@@ -271,11 +238,11 @@ def convert(
                 f"--allow-unpinned only for an intentionally compatible tokenizer")
     print(f"Source: {onnx_path}")
     print(f"  SHA256: {source_hash}")
-    print(f"  Variant: {source_variant}")
-    print(f"  Output type: {quant_type}")
+    print("  Variant: fp32-onnx")
+    print("  Output type: f32")
 
     # Parse ONNX model
-    parser = OnnxModelParser(onnx_path, is_quantized=is_quantized)
+    parser = OnnxModelParser(onnx_path)
 
     # Validate model structure
     print("Validating model structure...")
@@ -286,27 +253,18 @@ def convert(
 
     # Write metadata
     print("Writing metadata...")
-    write_architecture_metadata(writer, source_hash, source_variant, quant_type)
+    write_architecture_metadata(writer, source_hash)
     write_tokenizer_metadata(writer, model_dir)
-
-    # Determine ggml type for tensors
-    if quant_type == "f32":
-        ggml_weight_type = GGML_TYPE_F32
-    elif quant_type == "q8_0":
-        ggml_weight_type = GGML_TYPE_Q8_0
-    else:
-        raise ValueError(f"Unknown quantization type: {quant_type}")
 
     # Add tensors
     print("Converting tensors...")
     tensor_count = 0
 
-    # 1. Embedding: always F32 (not quantized in standard practice for small vocabs)
-    #    Actually for Q8_0 we quantize everything including embedding
+    # 1. Embedding
     emb = parser.get_embedding_weight()
     assert emb.shape == (VOCAB_SIZE, HIDDEN_SIZE), f"Embedding shape: {emb.shape}"
     emb_gguf = emb  # Keep [vocab_size, hidden_size] - no transpose for embedding
-    _add_tensor(writer, _tensor_name_embed(), emb_gguf, ggml_weight_type)
+    writer.add_tensor(_tensor_name_embed(), emb_gguf, GGML_TYPE_F32)
     tensor_count += 1
     print(f"  {_tensor_name_embed()}: {emb_gguf.shape}")
 
@@ -324,7 +282,7 @@ def convert(
             # Transpose: ONNX [in, out] -> GGUF [out, in]
             merged_t = merged.T.copy()
             gguf_name = f"blk.{layer_idx}.{PROJ_GGUF_NAMES[proj_name]}"
-            _add_tensor(writer, gguf_name, merged_t, ggml_weight_type)
+            writer.add_tensor(gguf_name, merged_t, GGML_TYPE_F32)
             tensor_count += 1
 
         # FFN norm
@@ -339,7 +297,7 @@ def convert(
             # Transpose: ONNX [in, out] -> GGUF [out, in]
             merged_t = merged.T.copy()
             gguf_name = f"blk.{layer_idx}.{PROJ_GGUF_NAMES[proj_name]}"
-            _add_tensor(writer, gguf_name, merged_t, ggml_weight_type)
+            writer.add_tensor(gguf_name, merged_t, GGML_TYPE_F32)
             tensor_count += 1
 
         if (layer_idx + 1) % 10 == 0:
@@ -354,7 +312,7 @@ def convert(
     score = parser.get_merged_projection("score")
     # Transpose: ONNX [hidden, num_labels] -> GGUF [num_labels, hidden]
     score_t = score.T.copy()
-    _add_tensor(writer, _tensor_name_score(), score_t, ggml_weight_type)
+    writer.add_tensor(_tensor_name_score(), score_t, GGML_TYPE_F32)
     tensor_count += 1
 
     print(f"  Total tensors: {tensor_count}")
@@ -377,46 +335,17 @@ def convert(
     return output_hash
 
 
-def _add_tensor(writer: GGUFWriter, name: str, data: np.ndarray, ggml_type: int):
-    """Add a tensor, quantizing if needed."""
-    if ggml_type == GGML_TYPE_F32:
-        writer.add_tensor(name, data.astype(np.float32), GGML_TYPE_F32)
-    elif ggml_type == GGML_TYPE_Q8_0:
-        # Quantize FP32 to Q8_0
-        data_f32 = data.astype(np.float32)
-        # Ensure innermost dimension is divisible by 32
-        shape = data_f32.shape
-        n_elements = data_f32.size
-        if n_elements % 32 != 0:
-            raise ValueError(
-                f"Tensor {name} has {n_elements} elements, not divisible by 32 "
-                f"(shape {shape}). Cannot quantize to Q8_0."
-            )
-        raw = quantize_q8_0_fast(data_f32)
-        writer.add_tensor_raw(name, raw, shape, GGML_TYPE_Q8_0)
-    else:
-        raise ValueError(f"Unsupported type: {ggml_type}")
-
-
 def main():
     parser = argparse.ArgumentParser(
         description="Convert turnsense ONNX model to GGUF format"
     )
     parser.add_argument(
         "--model-dir", required=True,
-        help="Directory containing model_preprocessed.onnx / model_quantized.onnx + tokenizer.json"
+        help="Directory containing model_preprocessed.onnx and tokenizer files"
     )
     parser.add_argument(
         "--output", required=True,
         help="Output GGUF file path"
-    )
-    parser.add_argument(
-        "--type", choices=["f32", "q8_0"], default="f32",
-        help="Output tensor type (default: f32)"
-    )
-    parser.add_argument(
-        "--source", choices=["preprocessed", "quantized", "auto"], default="auto",
-        help="Which ONNX to use as source (default: auto)"
     )
     parser.add_argument(
         "--inspect", action="store_true",
@@ -433,8 +362,6 @@ def main():
         output_hash = convert(
             model_dir=args.model_dir,
             output_path=args.output,
-            quant_type=args.type,
-            source=args.source,
             allow_unpinned=args.allow_unpinned,
         )
 
@@ -516,7 +443,7 @@ def inspect_gguf(path: str):
                 print(f"    {key}: <{tname}>")
 
         # Read tensor info
-        ggml_type_names = {0: "F32", 1: "F16", 8: "Q8_0"}
+        ggml_type_names = {0: "F32"}
         print(f"\n  Tensors:")
         for i in range(n_tensors):
             tname = read_string(f)

@@ -11,9 +11,14 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(TURNSENSE_VULKAN "Enable Vulkan GPU backend" ON)
 option(TURNSENSE_INSTALL "Generate install targets" ON)
 option(TURNSENSE_BUILD_CLI "Build CLI tool" ON)
+option(TURNSENSE_BUILD_QUANTIZER "Build native GGUF quantizer" ON)
 option(TURNSENSE_BUILD_TESTS "Build tests" ON)
 option(TURNSENSE_WERROR "Treat warnings in TurnSense sources as errors" OFF)
 set(TURNSENSE_MODEL_PATH "" CACHE FILEPATH "GGUF model used by tests")
+set(TURNSENSE_QUANTIZED_MODEL_PATH "" CACHE FILEPATH "Q8_0 GGUF model used by parity tests")
+if(TURNSENSE_QUANTIZED_MODEL_PATH AND NOT TURNSENSE_MODEL_PATH)
+    message(FATAL_ERROR "TURNSENSE_QUANTIZED_MODEL_PATH requires TURNSENSE_MODEL_PATH")
+endif()
 
 set(_TURNSENSE_SAVED_BSL ${BUILD_SHARED_LIBS})
 set(BUILD_SHARED_LIBS OFF)
@@ -82,6 +87,17 @@ if(TURNSENSE_BUILD_CLI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/turnsense_c
     endif()
 endif()
 
+if(TURNSENSE_BUILD_QUANTIZER)
+    add_executable(turnsense_quantize tools/turnsense_quantize.cpp)
+    target_link_libraries(turnsense_quantize PRIVATE turnsense ggml)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(turnsense_quantize PRIVATE -Wall -Wextra -Wpedantic)
+        if(TURNSENSE_WERROR)
+            target_compile_options(turnsense_quantize PRIVATE -Werror)
+        endif()
+    endif()
+endif()
+
 if(TURNSENSE_BUILD_TESTS)
     enable_testing()
     add_executable(test_api tests/test_api.c)
@@ -105,6 +121,37 @@ if(TURNSENSE_BUILD_TESTS)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_malformed_models.py
                     $<TARGET_FILE:test_parity_helper>
                     ${TURNSENSE_MODEL_PATH})
+            if(TARGET turnsense_quantize)
+                add_test(NAME quantizer_validation
+                    COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quantizer.py
+                        $<TARGET_FILE:turnsense_quantize>
+                        $<TARGET_FILE:test_parity_helper>
+                        ${TURNSENSE_MODEL_PATH})
+                set_tests_properties(quantizer_validation PROPERTIES TIMEOUT 600)
+            endif()
+            if(TURNSENSE_QUANTIZED_MODEL_PATH)
+                add_test(NAME q8_0_cpu_parity
+                    COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/validate_parity.py
+                        --helper $<TARGET_FILE:test_parity_helper>
+                        --fixture ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/onnx_reference.json
+                        --fp32 ${TURNSENSE_MODEL_PATH}
+                        --quantized ${TURNSENSE_QUANTIZED_MODEL_PATH})
+                set_tests_properties(q8_0_cpu_parity PROPERTIES TIMEOUT 600)
+                if(TURNSENSE_HAS_VULKAN)
+                    add_test(NAME q8_0_vulkan_parity
+                        COMMAND ${Python3_EXECUTABLE}
+                            ${CMAKE_CURRENT_SOURCE_DIR}/validate_parity.py
+                            --helper $<TARGET_FILE:test_parity_helper>
+                            --fixture ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/onnx_reference.json
+                            --fp32 ${TURNSENSE_MODEL_PATH}
+                            --fp32-tolerance 1e-3
+                            --quantized ${TURNSENSE_QUANTIZED_MODEL_PATH}
+                            --vulkan)
+                    set_tests_properties(q8_0_vulkan_parity PROPERTIES TIMEOUT 600)
+                endif()
+            endif()
         endif()
     endif()
     add_test(NAME api_validation COMMAND test_api)
@@ -123,6 +170,9 @@ if(TURNSENSE_INSTALL)
     install(FILES include/turnsense.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     if(TARGET turnsense_cli)
         install(TARGETS turnsense_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
+    if(TARGET turnsense_quantize)
+        install(TARGETS turnsense_quantize RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif()
     include(CMakePackageConfigHelpers)
     configure_package_config_file(cmake/turnsense-config.cmake.in

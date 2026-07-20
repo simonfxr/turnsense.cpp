@@ -4,10 +4,9 @@ Self-test suite for the turnsense ONNX-to-GGUF converter.
 
 Tests:
 1. GGUF binary structure validation (reads back and verifies all fields)
-2. Q8_0 quantization round-trip accuracy
-3. LoRA merge correctness (spot-check)
-4. Tensor count and naming validation
-5. Determinism check (same input -> same output)
+2. LoRA merge correctness (spot-check)
+3. Tensor count and naming validation
+4. Determinism check (same input -> same output)
 """
 
 import hashlib
@@ -22,10 +21,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from tools.converter.gguf_writer import (
-    GGUFWriter, GGML_TYPE_F32, GGML_TYPE_Q8_0,
+    GGUFWriter, GGML_TYPE_F32,
     GGUF_MAGIC, GGUF_VERSION, GGUF_DEFAULT_ALIGNMENT,
 )
-from tools.converter.quantize import quantize_q8_0_fast, Q8_0_BLOCK_SIZE, Q8_0_BYTES_PER_BLOCK
 
 
 def test_gguf_writer_basic():
@@ -153,84 +151,6 @@ def test_gguf_tensor_alignment():
         os.unlink(path)
 
 
-def test_q8_0_quantization():
-    """Test Q8_0 quantization accuracy."""
-    print("Test: Q8_0 quantization...")
-
-    # Test with known values
-    data = np.random.default_rng(0).standard_normal(256).astype(np.float32)
-    raw = quantize_q8_0_fast(data)
-
-    # Verify size
-    n_blocks = 256 // Q8_0_BLOCK_SIZE
-    assert len(raw) == n_blocks * Q8_0_BYTES_PER_BLOCK, f"Bad Q8_0 size: {len(raw)}"
-
-    # Dequantize and check accuracy
-    dequantized = np.zeros(256, dtype=np.float32)
-    for i in range(n_blocks):
-        offset = i * Q8_0_BYTES_PER_BLOCK
-        scale = np.frombuffer(raw[offset:offset + 2], dtype=np.float16)[0]
-        quants = np.frombuffer(raw[offset + 2:offset + Q8_0_BYTES_PER_BLOCK], dtype=np.int8)
-        dequantized[i * 32:(i + 1) * 32] = quants.astype(np.float32) * float(scale)
-
-    # Check max error is bounded
-    max_error = np.max(np.abs(data - dequantized))
-    rms_error = np.sqrt(np.mean((data - dequantized) ** 2))
-
-    # For Q8_0, the max error per element should be at most scale/2
-    # RMS should be much smaller
-    assert max_error < 0.1, f"Q8_0 max error too large: {max_error}"
-    assert rms_error < 0.02, f"Q8_0 RMS error too large: {rms_error}"
-
-    # Test zero handling
-    zeros = np.zeros(64, dtype=np.float32)
-    raw_zeros = quantize_q8_0_fast(zeros)
-    assert len(raw_zeros) == 2 * Q8_0_BYTES_PER_BLOCK
-    # Scale should be 0
-    scale0 = np.frombuffer(raw_zeros[0:2], dtype=np.float16)[0]
-    assert scale0 == 0.0, f"Zero block scale should be 0, got {scale0}"
-
-    # Test determinism
-    raw2 = quantize_q8_0_fast(data)
-    assert raw == raw2, "Q8_0 quantization is not deterministic"
-
-    print(f"  PASSED (max_err={max_error:.4f}, rms_err={rms_error:.4f})")
-
-
-def test_q8_0_in_gguf():
-    """Test Q8_0 tensor in GGUF file."""
-    print("Test: Q8_0 tensor in GGUF...")
-
-    w = GGUFWriter()
-    w.add_kv_str("general.architecture", "test")
-
-    # Create a tensor divisible by 32
-    data = np.random.randn(128, 64).astype(np.float32)  # 8192 elements
-    raw = quantize_q8_0_fast(data)
-    w.add_tensor_raw("test.q8", raw, (128, 64), GGML_TYPE_Q8_0)
-
-    with tempfile.NamedTemporaryFile(suffix=".gguf", delete=False) as f:
-        path = f.name
-    try:
-        w.write_to_file(path)
-
-        # Verify file structure
-        with open(path, "rb") as f:
-            magic = f.read(4)
-            assert magic == GGUF_MAGIC
-            version = struct.unpack("<I", f.read(4))[0]
-            assert version == 3
-            n_tensors = struct.unpack("<q", f.read(8))[0]
-            assert n_tensors == 1
-
-        expected_data_size = (128 * 64 // 32) * 34
-        assert len(raw) == expected_data_size, f"Q8_0 data size mismatch: {len(raw)} != {expected_data_size}"
-
-        print("  PASSED")
-    finally:
-        os.unlink(path)
-
-
 def test_full_conversion_determinism():
     """Test that conversion is deterministic (same input -> same output)."""
     print("Test: Conversion determinism...")
@@ -251,8 +171,8 @@ def test_full_conversion_determinism():
 
     try:
         # Convert twice
-        hash1 = convert(model_dir=model_dir, output_path=path1, quant_type="f32", source="preprocessed")
-        hash2 = convert(model_dir=model_dir, output_path=path2, quant_type="f32", source="preprocessed")
+        hash1 = convert(model_dir=model_dir, output_path=path1)
+        hash2 = convert(model_dir=model_dir, output_path=path2)
 
         assert hash1 == hash2, f"Non-deterministic output: {hash1} != {hash2}"
         print("  PASSED")
@@ -357,7 +277,7 @@ def test_lora_merge_correctness():
 
     from tools.converter.onnx_parser import OnnxModelParser
 
-    parser = OnnxModelParser(onnx_path, is_quantized=False)
+    parser = OnnxModelParser(onnx_path)
 
     # Get layer 0 q_proj components
     entry = parser._weight_map["layers.0.self_attn.q_proj"]
@@ -389,8 +309,6 @@ def run_all():
     tests = [
         test_gguf_writer_basic,
         test_gguf_tensor_alignment,
-        test_q8_0_quantization,
-        test_q8_0_in_gguf,
         test_lora_merge_correctness,
         test_tensor_naming,
         test_full_conversion_determinism,

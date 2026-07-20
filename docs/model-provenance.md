@@ -1,8 +1,10 @@
 # Model provenance
 
 TurnSense conversion and parity are pinned to the following immutable upstream
-artifacts. The ONNX files are conversion inputs only and are not part of the
-production runtime or source distribution.
+artifacts. The F32 ONNX file is the canonical conversion input. The dynamically
+quantized ONNX file is retained only for historical/reference parity and is
+never used to derive a production GGUF. Neither is part of the production
+runtime or source distribution.
 
 - TurnSense source repository: `latishab/turnsense`
 - Source revision: `b40a25b4da94c961b64393752e507f59295061ad`
@@ -26,6 +28,7 @@ revision=1ddc8f679abf3d9a42a93373b0e709f0c9d7fe63
 base=https://huggingface.co/latishab/turnsense/resolve/$revision
 curl --fail --location --output models/model_preprocessed.onnx \
   "$base/model_preprocessed.onnx"
+# Optional reference artifact; not a production conversion source:
 curl --fail --location --output models/model_quantized.onnx \
   "$base/model_quantized.onnx"
 curl --fail --location --output models/tokenizer.json \
@@ -50,3 +53,27 @@ tensor, so batching unrelated samples changes quantization scales. FP32 and
 quantized outputs are stored separately because the upstream quantized graph
 performs dynamic UINT8 activation quantization and is not numerically equivalent
 to the FP32 graph.
+
+## Canonical production artifacts
+
+Production conversion is intentionally one-way:
+
+```text
+model_preprocessed.onnx
+  -> deterministic merged F32 GGUF
+  -> native upstream-ggml selective Q8_0 GGUF
+```
+
+The Python converter cannot emit Q8_0 and does not parse the dynamically
+quantized ONNX graph. `turnsense_quantize` accepts only the strictly validated
+canonical F32 layout and uses upstream `ggml_quantize_chunk`.
+
+| Artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `turnsense-f32.gguf` | 540,047,168 | `0eb7d0ea7bccbcd2f9aa4b722ee202efbf53b4e430ba90c527548f8578d2460e` |
+| `turnsense-q8_0.gguf` | 145,012,704 | `e978f2462e1887c2959173066e2f534f3c02fea686323bfc454aa37842970966` |
+
+The selective Q8_0 policy quantizes `token_embd.weight` and all 210 transformer
+attention/FFN projection matrices. All 61 norm vectors and
+`classifier.weight` stay F32. This policy is embedded in metadata and enforced
+exactly by the runtime. Model binaries are ignored by Git.

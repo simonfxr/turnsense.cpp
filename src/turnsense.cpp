@@ -31,6 +31,7 @@
 #include <math.h>
 #include <mutex>
 #include <new>
+#include <type_traits>
 #include <utility>
 #ifndef _WIN32
 #include <sys/types.h>
@@ -60,6 +61,7 @@ static void clear_error(void) {
 #define TS_VOCAB 49152
 #define TS_HIDDEN 576
 #define TS_N_LAYERS 30
+#define TS_N_Q8_0_WEIGHTS (1 + 7 * TS_N_LAYERS)
 #define TS_N_Q_HEADS 9
 #define TS_N_KV_HEADS 3
 #define TS_HEAD_DIM 64
@@ -205,6 +207,32 @@ static bool is_supported_type(enum ggml_type t) {
     }
 }
 
+static bool has_suffix(const char *value, const char *suffix) {
+    const size_t value_length = strlen(value);
+    const size_t suffix_length = strlen(suffix);
+    return value_length >= suffix_length &&
+           strcmp(value + value_length - suffix_length, suffix) == 0;
+}
+
+static bool is_q8_0_matrix(const char *name) {
+    if (strcmp(name, "token_embd.weight") == 0) {
+        return true;
+    }
+    if (strncmp(name, "blk.", 4) != 0) {
+        return false;
+    }
+    static const char *suffixes[] = {
+        ".attn_q.weight",   ".attn_k.weight", ".attn_v.weight",   ".attn_output.weight",
+        ".ffn_gate.weight", ".ffn_up.weight", ".ffn_down.weight",
+    };
+    for (const char *suffix : suffixes) {
+        if (has_suffix(name, suffix)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool validate_tensor(const struct gguf_context *gguf_ctx, const char *name, int64_t ne0,
                             int64_t ne1) {
     int64_t id = gguf_find_tensor(gguf_ctx, name);
@@ -299,6 +327,69 @@ static bool validate_all_tensors(const struct gguf_context *gguf_ctx) {
     if (!validate_tensor(gguf_ctx, "classifier.weight", TS_HIDDEN, TS_N_CLASSES))
         return false;
 
+    return true;
+}
+
+static bool validate_storage_policy(const struct gguf_context *gguf_ctx) {
+    const int64_t quantization_id = gguf_find_key(gguf_ctx, "general.quantization");
+    const int64_t file_type_id = gguf_find_key(gguf_ctx, "general.file_type");
+    if (quantization_id < 0 || file_type_id < 0 ||
+        gguf_get_kv_type(gguf_ctx, quantization_id) != GGUF_TYPE_STRING ||
+        gguf_get_kv_type(gguf_ctx, file_type_id) != GGUF_TYPE_UINT32) {
+        set_error("GGUF is missing valid quantization metadata");
+        return false;
+    }
+
+    const char *quantization = gguf_get_val_str(gguf_ctx, quantization_id);
+    const bool is_f32 = strcmp(quantization, "f32") == 0;
+    const bool is_q8_0 = strcmp(quantization, "q8_0") == 0;
+    if (!is_f32 && !is_q8_0) {
+        set_error("Unsupported GGUF quantization policy: %s", quantization);
+        return false;
+    }
+    const uint32_t expected_file_type = is_q8_0 ? 7U : 0U;
+    if (gguf_get_val_u32(gguf_ctx, file_type_id) != expected_file_type) {
+        set_error("GGUF file type does not match quantization policy %s", quantization);
+        return false;
+    }
+
+    if (is_q8_0) {
+        const int64_t policy_id = gguf_find_key(gguf_ctx, "general.quantization.policy");
+        const int64_t source_id = gguf_find_key(gguf_ctx, "general.quantization.source");
+        if (policy_id < 0 || gguf_get_kv_type(gguf_ctx, policy_id) != GGUF_TYPE_STRING ||
+            strcmp(gguf_get_val_str(gguf_ctx, policy_id), "q8_0-matrices-f32-norms-classifier") !=
+                0) {
+            set_error("GGUF has an unsupported Q8_0 tensor policy");
+            return false;
+        }
+        if (source_id < 0 || gguf_get_kv_type(gguf_ctx, source_id) != GGUF_TYPE_STRING ||
+            strcmp(gguf_get_val_str(gguf_ctx, source_id), "canonical-f32-gguf") != 0) {
+            set_error("GGUF Q8_0 model was not derived from canonical F32 GGUF");
+            return false;
+        }
+    }
+
+    int64_t quantized_count = 0;
+    const int64_t tensor_count = gguf_get_n_tensors(gguf_ctx);
+    for (int64_t index = 0; index < tensor_count; ++index) {
+        const char *name = gguf_get_tensor_name(gguf_ctx, index);
+        const enum ggml_type expected =
+            is_q8_0 && is_q8_0_matrix(name) ? GGML_TYPE_Q8_0 : GGML_TYPE_F32;
+        const enum ggml_type actual = gguf_get_tensor_type(gguf_ctx, index);
+        if (actual != expected) {
+            set_error("Tensor %s has type %s; policy %s requires %s", name, ggml_type_name(actual),
+                      quantization, ggml_type_name(expected));
+            return false;
+        }
+        if (actual == GGML_TYPE_Q8_0) {
+            ++quantized_count;
+        }
+    }
+    if (is_q8_0 && quantized_count != TS_N_Q8_0_WEIGHTS) {
+        set_error("Q8_0 tensor policy selected %lld tensors; expected %d",
+                  (long long)quantized_count, TS_N_Q8_0_WEIGHTS);
+        return false;
+    }
     return true;
 }
 
@@ -484,6 +575,36 @@ static struct ggml_cgraph *build_graph(struct turnsense_ctx *model_ctx, struct g
     return graph;
 }
 
+static bool validate_q8_0_backend_placement(turnsense_ctx *ctx, struct ggml_cgraph *graph) {
+    int q8_0_operations = 0;
+    const int node_count = ggml_graph_n_nodes(graph);
+    for (int index = 0; index < node_count; ++index) {
+        struct ggml_tensor *node = ggml_graph_node(graph, index);
+        if ((node->op != GGML_OP_MUL_MAT && node->op != GGML_OP_GET_ROWS) || !node->src[0] ||
+            node->src[0]->type != GGML_TYPE_Q8_0) {
+            continue;
+        }
+        ++q8_0_operations;
+        if (!ggml_backend_supports_op(ctx->backend, node)) {
+            set_error("%s backend does not support upstream Q8_0 %s for %s", ctx->backend_str,
+                      ggml_op_name(node->op), node->src[0]->name);
+            return false;
+        }
+        ggml_backend_t assigned = ggml_backend_sched_get_tensor_backend(ctx->sched, node);
+        if (assigned != ctx->backend) {
+            set_error("Q8_0 %s for %s unexpectedly fell back from %s", ggml_op_name(node->op),
+                      node->src[0]->name, ctx->backend_str);
+            return false;
+        }
+    }
+    if (q8_0_operations != 0 && q8_0_operations != TS_N_Q8_0_WEIGHTS) {
+        set_error("Q8_0 graph contains %d accelerated weight operations; expected %d",
+                  q8_0_operations, TS_N_Q8_0_WEIGHTS);
+        return false;
+    }
+    return true;
+}
+
 /* ── Public API ──────────────────────────────────────────────── */
 
 extern "C" {
@@ -508,11 +629,16 @@ TURNSENSE_API turnsense_ctx *turnsense_load(const turnsense_params *params) {
         set_error("params or model_path is NULL/empty");
         return NULL;
     }
-    if (params->backend != TURNSENSE_BACKEND_AUTO && params->backend != TURNSENSE_BACKEND_CPU &&
-        params->backend != TURNSENSE_BACKEND_VULKAN) {
-        set_error("Invalid backend value: %d", (int)params->backend);
+    using backend_underlying_t = std::underlying_type_t<turnsense_backend_t>;
+    backend_underlying_t backend_value;
+    memcpy(&backend_value, &params->backend, sizeof(backend_value));
+    if (backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_AUTO) &&
+        backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_CPU) &&
+        backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_VULKAN)) {
+        set_error("Invalid backend value: %d", (int)backend_value);
         return NULL;
     }
+    const turnsense_backend_t requested = static_cast<turnsense_backend_t>(backend_value);
     if (params->n_threads < 0) {
         set_error("n_threads must be >= 0");
         return NULL;
@@ -563,9 +689,13 @@ TURNSENSE_API turnsense_ctx *turnsense_load(const turnsense_params *params) {
         ggml_free(ctx_meta);
         return NULL;
     }
+    if (!validate_storage_policy(gguf_ctx)) {
+        gguf_free(gguf_ctx);
+        ggml_free(ctx_meta);
+        return NULL;
+    }
 
     /* Backend selection */
-    turnsense_backend_t requested = params->backend;
     ggml_backend_t backend = NULL;
     ggml_backend_t backend_cpu = NULL;
     const char *backend_name_str = "CPU";
@@ -682,6 +812,19 @@ TURNSENSE_API turnsense_ctx *turnsense_load(const turnsense_params *params) {
         const char *tname = gguf_get_tensor_name(gguf_ctx, i);
         size_t tensor_offset = gguf_get_tensor_offset(gguf_ctx, i);
         size_t tensor_size = gguf_get_tensor_size(gguf_ctx, i);
+        if ((uint64_t)tensor_offset > UINT64_MAX - (uint64_t)data_offset) {
+            fclose(f);
+            set_error("Tensor file offset overflow: %s", tname);
+            ggml_backend_buffer_free(buf_weights);
+            ggml_free(ctx_weights);
+            ggml_backend_free(backend);
+            if (backend_cpu)
+                ggml_backend_free(backend_cpu);
+            gguf_free(gguf_ctx);
+            ggml_free(ctx_meta);
+            return NULL;
+        }
+        const uint64_t file_offset = (uint64_t)data_offset + (uint64_t)tensor_offset;
 
         struct ggml_tensor *t = ggml_get_tensor(ctx_weights, tname);
         if (!t) {
@@ -711,7 +854,7 @@ TURNSENSE_API turnsense_ctx *turnsense_load(const turnsense_params *params) {
             return NULL;
         }
 
-        if (seek_model_file(f, (uint64_t)data_offset + (uint64_t)tensor_offset) != 0) {
+        if (seek_model_file(f, file_offset) != 0) {
             free(buf);
             fclose(f);
             set_error("Failed to seek to tensor %s", tname);
@@ -863,6 +1006,10 @@ TURNSENSE_API turnsense_result turnsense_predict_tokens(turnsense_ctx *ctx, cons
     ggml_backend_sched_reset(ctx->sched);
     if (!ggml_backend_sched_alloc_graph(ctx->sched, graph)) {
         set_error("Failed to allocate computation graph");
+        ggml_free(ctx_compute);
+        return make_error_result();
+    }
+    if (!validate_q8_0_backend_placement(ctx, graph)) {
         ggml_free(ctx_compute);
         return make_error_result();
     }

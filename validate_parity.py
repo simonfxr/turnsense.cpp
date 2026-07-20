@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare native TurnSense GGUF inference with pinned ONNX fixtures."""
+"""Validate F32 against ONNX and optional Q8_0 against native F32."""
 
 from __future__ import annotations
 
@@ -33,35 +33,51 @@ def main() -> None:
     parser.add_argument(
         "--quantized",
         type=Path,
-        help="optionally validate an experimental quantized GGUF",
+        help="optionally validate a selective Q8_0 GGUF against native F32",
     )
     parser.add_argument("--fp32-tolerance", type=float, default=1e-6)
-    parser.add_argument("--quantized-tolerance", type=float, default=6.0e-2)
+    parser.add_argument("--quantized-tolerance", type=float, default=5.0e-2)
     parser.add_argument("--vulkan", action="store_true")
     args = parser.parse_args()
 
     fixture = json.loads(args.fixture.read_text())
     failures: list[str] = []
-    variants = [("fp32", args.fp32, args.fp32_tolerance)]
+    fp32_results: dict[str, list[float]] = {}
+    maximum = 0.0
+    print(f"fp32 ({args.fp32}) against ONNX Runtime:")
+    for sample in fixture["samples"]:
+        expected = sample["fp32_probabilities"]
+        actual = run(args.helper, args.fp32, sample["token_ids"], args.vulkan)
+        fp32_results[sample["name"]] = actual
+        delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True))
+        maximum = max(maximum, delta)
+        expected_label = int(expected[1] > expected[0])
+        actual_label = int(actual[1] > actual[0])
+        print(f"  {sample['name']:<20} EOU={actual[1]:.9f} delta={delta:.3g}")
+        if delta > args.fp32_tolerance or actual_label != expected_label:
+            failures.append(
+                f"fp32/{sample['name']}: delta={delta} labels="
+                f"{actual_label}/{expected_label}"
+            )
+    print(f"  maximum delta: {maximum:.9g} (limit {args.fp32_tolerance:.9g})")
+
     if args.quantized is not None:
-        variants.append(("quantized", args.quantized, args.quantized_tolerance))
-    for variant, model, tolerance in variants:
         maximum = 0.0
-        print(f"{variant} ({model}):")
+        print(f"q8_0 ({args.quantized}) against native F32:")
         for sample in fixture["samples"]:
-            expected = sample[f"{variant}_probabilities"]
-            actual = run(args.helper, model, sample["token_ids"], args.vulkan)
+            expected = fp32_results[sample["name"]]
+            actual = run(args.helper, args.quantized, sample["token_ids"], args.vulkan)
             delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True))
             maximum = max(maximum, delta)
             expected_label = int(expected[1] > expected[0])
             actual_label = int(actual[1] > actual[0])
             print(f"  {sample['name']:<20} EOU={actual[1]:.9f} delta={delta:.3g}")
-            if delta > tolerance or actual_label != expected_label:
+            if delta > args.quantized_tolerance or actual_label != expected_label:
                 failures.append(
-                    f"{variant}/{sample['name']}: delta={delta} labels="
+                    f"q8_0/{sample['name']}: delta={delta} labels="
                     f"{actual_label}/{expected_label}"
                 )
-        print(f"  maximum delta: {maximum:.9g} (limit {tolerance:.9g})")
+        print(f"  maximum delta: {maximum:.9g} (limit {args.quantized_tolerance:.9g})")
     if failures:
         raise SystemExit("parity failures:\n  " + "\n  ".join(failures))
 

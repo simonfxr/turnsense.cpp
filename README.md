@@ -7,19 +7,21 @@ using official upstream ggml. ONNX is not present in the production library.
 
 ## Features
 
-- Native SmolLM2 classifier graph over canonical F32 GGUF weights
+- Native SmolLM2 classifier graph over canonical F32 or selective Q8_0 GGUF weights
 - Exact embedded GPT-2 byte-level BPE tokenizer and required `<|user|> ` prompt
 - Stable C ABI and command-line tool
 - CPU and Vulkan backends with CPU fallback scheduling
 - Strict GGUF metadata, tensor, tokenizer, type, and shape validation
-- Deterministic LoRA merge and ONNX-to-GGUF conversion
+- Deterministic LoRA merge, ONNX-to-F32-GGUF conversion, and native Q8_0 quantization
 - Independent FP32 ONNX Runtime reference fixtures
 - Installable static/shared CMake package
 
 The production graph uses only official ggml operations and backend scheduling;
 there are no `ggml_map_custom*` callbacks or CPU-only custom graph operations.
 The same graph runs through ggml's CPU and Vulkan backends. Vulkan has been
-validated on an AMD Radeon RX 7900 XTX.
+validated on an AMD Radeon RX 7900 XTX. For Q8_0 models, the runtime also checks
+that every quantized `get_rows` and `mul_mat` node remains on the selected
+upstream backend rather than unexpectedly falling back.
 
 ## Build
 
@@ -45,10 +47,12 @@ Useful options:
 |---|---:|---|
 | `TURNSENSE_VULKAN` | `ON` | Build ggml's Vulkan backend |
 | `TURNSENSE_BUILD_CLI` | `ON` | Build `turnsense_cli` |
+| `TURNSENSE_BUILD_QUANTIZER` | `ON` | Build `turnsense_quantize` |
 | `TURNSENSE_BUILD_TESTS` | `ON` | Build tests and parity helper |
 | `TURNSENSE_INSTALL` | `ON` | Generate install/package targets |
 | `TURNSENSE_WERROR` | `OFF` | Treat warnings in project sources as errors |
 | `TURNSENSE_MODEL_PATH` | empty | Enable model-dependent CTest cases |
+| `TURNSENSE_QUANTIZED_MODEL_PATH` | empty | Enable CPU/Vulkan Q8_0 parity CTests |
 
 ## Obtain and convert the model
 
@@ -60,21 +64,34 @@ Python 3, NumPy, and ONNX but production inference does not.
 python -m venv .venv
 .venv/bin/pip install -r tools/converter/requirements.txt
 
-# FP32 ONNX -> merged F32 GGUF
-.venv/bin/python -m tools.converter \
-  --model-dir models --source preprocessed --type f32 \
+# F32 ONNX -> canonical merged F32 GGUF
+.venv/bin/python -m tools.converter.convert \
+  --model-dir models \
   --output models/turnsense-f32.gguf
+
+# Canonical F32 GGUF -> selective Q8_0 GGUF using upstream ggml
+./build/turnsense_quantize \
+  models/turnsense-f32.gguf \
+  models/turnsense-q8_0.gguf
 ```
 
-The converter verifies pinned input hashes by default and rejects incompatible
-or malformed graph structures. Use `--allow-unpinned` only for an intentionally
-compatible model revision.
+The Python converter emits F32 only, verifies pinned input hashes by default,
+and rejects incompatible graph structures. The native quantizer accepts only a
+strictly valid canonical F32 GGUF and refuses to overwrite an existing output.
+It stores the embedding and 210 transformer projection matrices as Q8_0 while
+keeping 61 normalization vectors and the classifier F32. It calls upstream
+`ggml_quantize_chunk`; there is no project-specific quantization implementation.
 
 Pinned deterministic outputs from the current converter are:
 
 | Model | Size | SHA-256 |
 |---|---:|---|
-| `turnsense-f32.gguf` | 515 MiB | `0eb7d0ea7bccbcd2f9aa4b722ee202efbf53b4e430ba90c527548f8578d2460e` |
+| `turnsense-f32.gguf` | 540,047,168 bytes | `0eb7d0ea7bccbcd2f9aa4b722ee202efbf53b4e430ba90c527548f8578d2460e` |
+| `turnsense-q8_0.gguf` | 145,012,704 bytes | `e978f2462e1887c2959173066e2f534f3c02fea686323bfc454aa37842970966` |
+
+Repeated native quantization is byte-identical. Q8_0 tensor payload is 136.40
+MiB versus 513.14 MiB for F32, a 3.76x reduction. Model files remain ignored by
+Git.
 
 ## CLI
 
@@ -152,19 +169,24 @@ Compare the native F32 runtime with its source model:
 python validate_parity.py
 python validate_parity.py --helper build-vulkan/test_parity_helper \
   --vulkan --fp32-tolerance 1e-3
+
+# Also compare Q8_0 directly against the native F32 baseline
+python validate_parity.py --helper build/test_parity_helper \
+  --quantized models/turnsense-q8_0.gguf --quantized-tolerance 0.05
 ```
 
 Measured maximum absolute probability differences on the bundled fixtures:
 
-| Backend / GGUF | Corresponding ONNX reference | Max delta | Labels |
+| Backend / GGUF | Reference | Max delta | Labels |
 |---|---|---:|---|
 | CPU F32 | FP32 ONNX | `9.84e-7` | identical |
 | Vulkan F32 | FP32 ONNX | `5.69e-4` | identical |
+| CPU Q8_0 | native CPU F32 | `0.04161` | identical |
+| Vulkan Q8_0 | native Vulkan F32 | `0.01413` | identical |
 
-Quantized GGUF generation is deliberately deferred. A future quantizer will use
-the validated F32 GGUF as its source of truth and upstream ggml quantization
-formats and kernels, rather than reproducing the dynamically quantized ONNX
-execution graph.
+The Q8_0 gate is `0.05` absolute probability drift plus classification parity.
+The dynamically quantized ONNX graph is retained only as an independent
+reference artifact; it is not a source for production GGUF quantization.
 
 ## Installation
 

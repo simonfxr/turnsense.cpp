@@ -34,8 +34,6 @@ GGUF_TYPE_FLOAT64 = 12
 
 # ggml_type enum
 GGML_TYPE_F32 = 0
-GGML_TYPE_F16 = 1
-GGML_TYPE_Q8_0 = 8
 
 GGUF_MAGIC = b"GGUF"
 GGUF_VERSION = 3
@@ -154,10 +152,9 @@ class GGUFWriter:
 
     def add_tensor(self, name: str, data: np.ndarray, ggml_type: int):
         """
-        Add a tensor with pre-encoded data.
+        Add an F32 tensor.
 
         For GGML_TYPE_F32: data should be float32 ndarray in row-major order.
-        For GGML_TYPE_Q8_0: data should be pre-quantized bytes.
 
         Shape is stored in GGUF dimension order (ggml convention):
         ne[0] = innermost dimension (number of columns).
@@ -165,23 +162,12 @@ class GGUFWriter:
         BUT we store shape as the numpy shape directly — ggml dimensions are
         ne[0]=shape[-1], ne[1]=shape[-2], etc.
         """
-        if ggml_type == GGML_TYPE_F32:
-            raw = data.astype(np.float32).tobytes()
-            shape = data.shape
-        elif ggml_type == GGML_TYPE_Q8_0:
-            # data is raw Q8_0 bytes, shape is the logical shape
-            if isinstance(data, tuple):
-                raw, shape = data
-            else:
-                raise ValueError("Q8_0 tensor must be (bytes, shape) tuple")
-        else:
+        if ggml_type != GGML_TYPE_F32:
             raise ValueError(f"Unsupported ggml_type: {ggml_type}")
+        raw = data.astype(np.float32).tobytes()
+        shape = data.shape
 
         self._tensors.append((name, shape, ggml_type, raw))
-
-    def add_tensor_raw(self, name: str, raw_bytes: bytes, shape: Tuple[int, ...], ggml_type: int):
-        """Add a tensor with raw pre-encoded bytes and explicit shape."""
-        self._tensors.append((name, shape, ggml_type, raw_bytes))
 
     # --- Serialization ---
 
@@ -229,12 +215,7 @@ class GGUFWriter:
             n_elements *= d
         if ggml_type == GGML_TYPE_F32:
             return n_elements * 4
-        elif ggml_type == GGML_TYPE_Q8_0:
-            # Q8_0: blocks of 32 elements, each block = 2 bytes (f16 scale) + 32 bytes (int8) = 34 bytes
-            assert n_elements % 32 == 0, f"Q8_0 requires element count divisible by 32, got {n_elements}"
-            return (n_elements // 32) * 34
-        else:
-            raise ValueError(f"Unsupported ggml_type: {ggml_type}")
+        raise ValueError(f"Unsupported ggml_type: {ggml_type}")
 
     def _serialize_tensor_info(self) -> Tuple[bytes, int]:
         """
