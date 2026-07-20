@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "model_revision": "1ddc8f679abf3d9a42a93373b0e709f0c9d7fe63",
+  "model_sha256": {
+    "fp32": "ef6f383f3b15d3ff1477d690aed80dbfc7915f121f975457feef08b4b02804ba",
+    "quantized": "a423adf55f5f33cf4ee9e3fe73ec133d0106affae3aa14693417b4a1c79e2df8"
+  },
+  "prompt_prefix": "<|user|> ",
+  "max_length": 256,
+  "pad_token_id": 2,
+  "samples": [
+    {
+      "name": "complete_question",
+      "text": "Hello, how are you?",
+      "token_ids": [
+        44,
+        108,
+        4093,
+        108,
+        46,
+        38699,
+        28,
+        638,
+        359,
+        346,
+        47
+      ],
+      "fp32_probabilities": [
+        0.011157693341374397,
+        0.988842248916626
+      ],
+      "quantized_probabilities": [
+        0.07775861024856567,
+        0.9222413897514343
+      ]
+    },
+    {
+      "name": "incomplete_clause",
+      "text": "I think we should",
+      "token_ids": [
+        44,
+        108,
+        4093,
+        108,
+        46,
+        339,
+        1510,
+        392,
+        868
+      ],
+      "fp32_probabilities": [
+        0.9965308308601379,
+        0.0034692478366196156
+      ],
+      "quantized_probabilities": [
+        0.9928989410400391,
+        0.007101032417267561
+      ]
+    },
+    {
+      "name": "complete_statement",
+      "text": "I think we should go to the store.",
+      "token_ids": [
+        44,
+        108,
+        4093,
+        108,
+        46,
+        339,
+        1510,
+        392,
+        868,
+        685,
+        288,
+        260,
+        4249,
+        30
+      ],
+      "fp32_probabilities": [
+        0.005745553411543369,
+        0.9942544102668762
+      ],
+      "quantized_probabilities": [
+        0.07720392942428589,
+        0.9227961301803589
+      ]
+    },
+    {
+      "name": "hesitation",
+      "text": "Well, I was thinking that maybe",
+      "token_ids": [
+        44,
+        108,
+        4093,
+        108,
+        46,
+        3929,
+        28,
+        339,
+        436,
+        3039,
+        338,
+        5196
+      ],
+      "fp32_probabilities": [
+        0.9888108968734741,
+        0.0111890509724617
+      ],
+      "quantized_probabilities": [
+        0.9855790138244629,
+        0.014420927502214909
+      ]
+    },
+    {
+      "name": "short_greeting",
+      "text": "Hello",
+      "token_ids": [
+        44,
+        108,
+        4093,
+        108,
+        46,
+        38699
+      ],
+      "fp32_probabilities": [
+        0.24674123525619507,
+        0.7532588243484497
+      ],
+      "quantized_probabilities": [
+        0.15326489508152008,
+        0.8467351198196411
+      ]
+    },
+    {
+      "name": "self_correction",
+      "text": "I need the blue one, no, actually the red one.",
+      "token_ids": [
+        44,
+        108,
+        4093,
+        108,
+        46,
+        339,
+        737,
+        260,
+        4461,
+        582,
+        28,
+        787,
+        28,
+        2390,
+        260,
+        2382,
+        582,
+        30
+      ],
+      "fp32_probabilities": [
+        0.009383325465023518,
+        0.9906166195869446
+      ],
+      "quantized_probabilities": [
+        0.026074547320604324,
+        0.9739254713058472
+      ]
+    },
+    {
+      "name": "unicode",
+      "text": "¿Puedes ayudarme con esto?",
+      "token_ids": [
+        44,
+        108,
+        4093,
+        108,
+        46,
+        3351,
+        140,
+        64,
+        2055,
+        266,
+        38467,
+        413,
+        994,
+        85,
+        345,
+        1264,
+        95,
+        47
+      ],
+      "fp32_probabilities": [
+        0.14767833054065704,
+        0.8523216843605042
+      ],
+      "quantized_probabilities": [
+        0.203428253531456,
+        0.7965717315673828
+      ]
+    }
+  ]
+}

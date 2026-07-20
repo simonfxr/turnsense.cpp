@@ -1,0 +1,30 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+set(TURNSENSE_SHARED "@BUILD_SHARED_LIBS@")
+
+if(NOT TURNSENSE_SHARED)
+    find_dependency(ggml CONFIG)
+    if(NOT CMAKE_CXX_COMPILER_LOADED)
+        enable_language(CXX)
+    endif()
+    set(_turnsense_deps "ggml::ggml;m;${CMAKE_CXX_IMPLICIT_LINK_LIBRARIES}")
+else()
+    set(_turnsense_deps "")
+endif()
+
+set_and_check(TURNSENSE_INCLUDE_DIR "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@")
+set_and_check(TURNSENSE_LIB_DIR "@PACKAGE_CMAKE_INSTALL_LIBDIR@")
+
+if(NOT TARGET turnsense::turnsense)
+    find_library(TURNSENSE_LIBRARY turnsense REQUIRED
+        HINTS "${TURNSENSE_LIB_DIR}" NO_CMAKE_FIND_ROOT_PATH)
+    add_library(turnsense::turnsense UNKNOWN IMPORTED)
+    set_target_properties(turnsense::turnsense PROPERTIES
+        IMPORTED_LOCATION "${TURNSENSE_LIBRARY}"
+        IMPORTED_LINK_INTERFACE_LANGUAGES "CXX"
+        INTERFACE_INCLUDE_DIRECTORIES "${TURNSENSE_INCLUDE_DIR}"
+        INTERFACE_LINK_LIBRARIES "${_turnsense_deps}")
+endif()
+unset(_turnsense_deps)
+check_required_components(turnsense)

@@ -1,0 +1,15 @@
+TURNSENSE_1.0 {
+    global:
+        turnsense_default_params;
+        turnsense_load;
+        turnsense_free;
+        turnsense_predict_tokens;
+        turnsense_set_tokenizer;
+        turnsense_tokenize;
+        turnsense_predict_text;
+        turnsense_last_error;
+        turnsense_backend_name;
+        turnsense_model_info;
+        turnsense_version;
+    local: *;
+};
