@@ -23,6 +23,9 @@
 #ifdef TURNSENSE_HAS_VULKAN
 #include "ggml-vulkan.h"
 #endif
+#ifdef TURNSENSE_HAS_METAL
+#include "ggml-metal.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -610,7 +613,7 @@ static bool validate_q8_0_backend_placement(turnsense_ctx *ctx, struct ggml_cgra
 extern "C" {
 
 TURNSENSE_API const char *turnsense_version(void) {
-    return "1.0.0";
+    return "1.1.0";
 }
 
 TURNSENSE_API turnsense_params turnsense_default_params(void) {
@@ -634,7 +637,8 @@ TURNSENSE_API turnsense_ctx *turnsense_load(const turnsense_params *params) {
     memcpy(&backend_value, &params->backend, sizeof(backend_value));
     if (backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_AUTO) &&
         backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_CPU) &&
-        backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_VULKAN)) {
+        backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_VULKAN) &&
+        backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_METAL)) {
         set_error("Invalid backend value: %d", (int)backend_value);
         return NULL;
     }
@@ -700,10 +704,36 @@ TURNSENSE_API turnsense_ctx *turnsense_load(const turnsense_params *params) {
     ggml_backend_t backend_cpu = NULL;
     const char *backend_name_str = "CPU";
 
-    bool want_vulkan =
-        (requested == TURNSENSE_BACKEND_VULKAN) || (requested == TURNSENSE_BACKEND_AUTO);
+    bool want_metal =
+        (requested == TURNSENSE_BACKEND_METAL) || (requested == TURNSENSE_BACKEND_AUTO);
 
-    if (want_vulkan) {
+    if (want_metal) {
+#ifdef TURNSENSE_HAS_METAL
+        backend = ggml_backend_metal_init();
+        if (backend) {
+            backend_name_str = "Metal";
+            backend_cpu = ggml_backend_cpu_init();
+        } else if (requested == TURNSENSE_BACKEND_METAL) {
+            set_error("Failed to initialize Metal backend");
+            gguf_free(gguf_ctx);
+            ggml_free(ctx_meta);
+            return NULL;
+        }
+#else
+        if (requested == TURNSENSE_BACKEND_METAL) {
+            set_error("Metal backend not compiled in");
+            gguf_free(gguf_ctx);
+            ggml_free(ctx_meta);
+            return NULL;
+        }
+#endif
+    }
+
+    bool want_vulkan =
+        (requested == TURNSENSE_BACKEND_VULKAN) ||
+        (requested == TURNSENSE_BACKEND_AUTO && !backend);
+
+    if (!backend && want_vulkan) {
 #ifdef TURNSENSE_HAS_VULKAN
         backend = ggml_backend_vk_init(0);
         if (backend) {

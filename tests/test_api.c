@@ -34,7 +34,7 @@ static int tests_passed = 0;
 static void test_version(void) {
     TEST("version");
     const char *v = turnsense_version();
-    if (v && strcmp(v, "1.0.0") == 0) {
+    if (v && strcmp(v, "1.1.0") == 0) {
         PASS();
     } else {
         FAIL("unexpected version string");

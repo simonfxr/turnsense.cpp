@@ -45,7 +45,7 @@ extern "C" {
 /* ── Version ──────────────────────────────────────────────────────── */
 
 #define TURNSENSE_VERSION_MAJOR 1
-#define TURNSENSE_VERSION_MINOR 0
+#define TURNSENSE_VERSION_MINOR 1
 #define TURNSENSE_VERSION_PATCH 0
 
 /* ── Opaque context ───────────────────────────────────────────────── */
@@ -55,9 +55,10 @@ typedef struct turnsense_ctx turnsense_ctx;
 /* ── Backend enumeration ──────────────────────────────────────────── */
 
 typedef enum {
-    TURNSENSE_BACKEND_AUTO = 0, /* Vulkan if available, else CPU */
+    TURNSENSE_BACKEND_AUTO = 0, /* Metal/Vulkan if available, else CPU */
     TURNSENSE_BACKEND_CPU = 1,
     TURNSENSE_BACKEND_VULKAN = 2,
+    TURNSENSE_BACKEND_METAL = 3,
 } turnsense_backend_t;
 
 /* ── Parameters ───────────────────────────────────────────────────── */

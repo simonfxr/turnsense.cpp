@@ -12,7 +12,7 @@ using official upstream ggml. ONNX is not present in the production library.
 - Native SmolLM2 classifier graph over canonical F32 or selective Q8_0 GGUF weights
 - Exact embedded GPT-2 byte-level BPE tokenizer and required `<|user|> ` prompt
 - Stable C ABI and command-line tool
-- CPU and Vulkan backends with CPU fallback scheduling
+- CPU, Vulkan, and Metal backends with CPU fallback scheduling
 - Strict GGUF metadata, tensor, tokenizer, type, and shape validation
 - Deterministic LoRA merge, ONNX-to-F32-GGUF conversion, and native Q8_0 quantization
 - Independent FP32 ONNX Runtime reference fixtures
@@ -20,10 +20,11 @@ using official upstream ggml. ONNX is not present in the production library.
 
 The production graph uses only official ggml operations and backend scheduling;
 there are no `ggml_map_custom*` callbacks or CPU-only custom graph operations.
-The same graph runs through ggml's CPU and Vulkan backends. Vulkan has been
-validated on an AMD Radeon RX 7900 XTX. For Q8_0 models, the runtime also checks
-that every quantized `get_rows` and `mul_mat` node remains on the selected
-upstream backend rather than unexpectedly falling back.
+The same graph runs through ggml's CPU, Vulkan, and Metal backends. Vulkan has
+been validated on an AMD Radeon RX 7900 XTX; Metal is the default GPU backend on
+macOS. For Q8_0 models, the runtime also checks that every quantized `get_rows`
+and `mul_mat` node remains on the selected upstream backend rather than
+unexpectedly falling back.
 
 ## Build
 
@@ -36,25 +37,28 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Vulkan is enabled by default when its SDK and loader are available. Disable it
-for a CPU-only build:
+Vulkan is enabled by default on non-Apple platforms. Metal is enabled by
+default on Apple platforms, with its shader library embedded in the binary.
+Disable both for a CPU-only build:
 
 ```sh
-cmake -S . -B build-cpu -G Ninja -DTURNSENSE_VULKAN=OFF
+cmake -S . -B build-cpu -G Ninja \
+  -DTURNSENSE_VULKAN=OFF -DTURNSENSE_METAL=OFF
 ```
 
 Useful options:
 
 | Option | Default | Purpose |
 |---|---:|---|
-| `TURNSENSE_VULKAN` | `ON` | Build ggml's Vulkan backend |
+| `TURNSENSE_VULKAN` | `ON` except Apple | Build ggml's Vulkan backend |
+| `TURNSENSE_METAL` | `ON` on Apple | Build ggml's Metal backend |
 | `TURNSENSE_BUILD_CLI` | `ON` | Build `turnsense_cli` |
 | `TURNSENSE_BUILD_QUANTIZER` | `ON` | Build `turnsense_quantize` |
 | `TURNSENSE_BUILD_TESTS` | `ON` | Build tests and parity helper |
 | `TURNSENSE_INSTALL` | `ON` | Generate install/package targets |
 | `TURNSENSE_WERROR` | `OFF` | Treat warnings in project sources as errors |
 | `TURNSENSE_MODEL_PATH` | empty | Enable model-dependent CTest cases |
-| `TURNSENSE_QUANTIZED_MODEL_PATH` | empty | Enable CPU/Vulkan Q8_0 parity CTests |
+| `TURNSENSE_QUANTIZED_MODEL_PATH` | empty | Enable accelerated Q8_0 parity CTests |
 
 ## Obtain and convert the model
 
@@ -104,6 +108,10 @@ Git.
 
 echo "I think we should" | ./build/turnsense_cli \
   --model models/turnsense-f32.gguf --backend vulkan
+
+# On macOS:
+./build/turnsense_cli --model models/turnsense-f32.gguf \
+  --backend metal --json "I think we should go now."
 ```
 
 `label=0` means `NON_EOU`; `label=1` means `EOU`. Applications should generally
