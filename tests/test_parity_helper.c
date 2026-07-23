@@ -14,9 +14,12 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--vulkan") == 0) {
         backend = TURNSENSE_BACKEND_VULKAN;
         first++;
+    } else if (argc > 1 && strcmp(argv[1], "--cuda") == 0) {
+        backend = TURNSENSE_BACKEND_CUDA;
+        first++;
     }
     if (argc - first < 2) {
-        fprintf(stderr, "usage: %s [--vulkan] MODEL.gguf TOKEN_ID...\n", argv[0]);
+        fprintf(stderr, "usage: %s [--vulkan|--cuda] MODEL.gguf TOKEN_ID...\n", argv[0]);
         return 2;
     }
     const int n_tokens = argc - first - 1;

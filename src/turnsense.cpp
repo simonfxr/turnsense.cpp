@@ -26,6 +26,9 @@
 #ifdef TURNSENSE_HAS_METAL
 #include "ggml-metal.h"
 #endif
+#ifdef TURNSENSE_HAS_CUDA
+#include "ggml-cuda.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -638,7 +641,8 @@ TURNSENSE_API turnsense_ctx *turnsense_load(const turnsense_params *params) {
     if (backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_AUTO) &&
         backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_CPU) &&
         backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_VULKAN) &&
-        backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_METAL)) {
+        backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_METAL) &&
+        backend_value != static_cast<backend_underlying_t>(TURNSENSE_BACKEND_CUDA)) {
         set_error("Invalid backend value: %d", (int)backend_value);
         return NULL;
     }
@@ -722,6 +726,34 @@ TURNSENSE_API turnsense_ctx *turnsense_load(const turnsense_params *params) {
 #else
         if (requested == TURNSENSE_BACKEND_METAL) {
             set_error("Metal backend not compiled in");
+            gguf_free(gguf_ctx);
+            ggml_free(ctx_meta);
+            return NULL;
+        }
+#endif
+    }
+
+    bool want_cuda =
+        (requested == TURNSENSE_BACKEND_CUDA) ||
+        (requested == TURNSENSE_BACKEND_AUTO && !backend);
+
+    if (!backend && want_cuda) {
+#ifdef TURNSENSE_HAS_CUDA
+        if (ggml_backend_cuda_get_device_count() > 0) {
+            backend = ggml_backend_cuda_init(0);
+        }
+        if (backend) {
+            backend_name_str = "CUDA";
+            backend_cpu = ggml_backend_cpu_init();
+        } else if (requested == TURNSENSE_BACKEND_CUDA) {
+            set_error("Failed to initialize CUDA backend");
+            gguf_free(gguf_ctx);
+            ggml_free(ctx_meta);
+            return NULL;
+        }
+#else
+        if (requested == TURNSENSE_BACKEND_CUDA) {
+            set_error("CUDA backend not compiled in");
             gguf_free(gguf_ctx);
             ggml_free(ctx_meta);
             return NULL;
@@ -937,7 +969,7 @@ TURNSENSE_API turnsense_ctx *turnsense_load(const turnsense_params *params) {
     ctx->tokenizer = std::move(tokenizer);
     strncpy(ctx->backend_str, backend_name_str, sizeof(ctx->backend_str) - 1);
 
-    /* Scheduler with CPU fallback for Vulkan */
+    /* Scheduler with CPU fallback for GPU backends */
     if (backend_cpu && backend_cpu != backend) {
         ggml_backend_t backends[] = {backend, backend_cpu};
         ctx->sched = ggml_backend_sched_new(backends, NULL, 2, 16384, false, true);

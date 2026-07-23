@@ -12,7 +12,7 @@ using official upstream ggml. ONNX is not present in the production library.
 - Native SmolLM2 classifier graph over canonical F32 or selective Q8_0 GGUF weights
 - Exact embedded GPT-2 byte-level BPE tokenizer and required `<|user|> ` prompt
 - Stable C ABI and command-line tool
-- CPU, Vulkan, and Metal backends with CPU fallback scheduling
+- CPU, Vulkan, Metal, and CUDA backends with CPU fallback scheduling
 - Strict GGUF metadata, tensor, tokenizer, type, and shape validation
 - Deterministic LoRA merge, ONNX-to-F32-GGUF conversion, and native Q8_0 quantization
 - Independent FP32 ONNX Runtime reference fixtures
@@ -20,11 +20,11 @@ using official upstream ggml. ONNX is not present in the production library.
 
 The production graph uses only official ggml operations and backend scheduling;
 there are no `ggml_map_custom*` callbacks or CPU-only custom graph operations.
-The same graph runs through ggml's CPU, Vulkan, and Metal backends. Vulkan has
-been validated on an AMD Radeon RX 7900 XTX; Metal is the default GPU backend on
-macOS. For Q8_0 models, the runtime also checks that every quantized `get_rows`
-and `mul_mat` node remains on the selected upstream backend rather than
-unexpectedly falling back.
+The same graph runs through ggml's CPU, Vulkan, Metal, and CUDA backends. Vulkan
+has been validated on an AMD Radeon RX 7900 XTX; CUDA on an NVIDIA T600 Laptop
+GPU; Metal is the default GPU backend on macOS. For Q8_0 models, the runtime
+also checks that every quantized `get_rows` and `mul_mat` node remains on the
+selected upstream backend rather than unexpectedly falling back.
 
 ## Build
 
@@ -39,11 +39,18 @@ ctest --test-dir build --output-on-failure
 
 Vulkan is enabled by default on non-Apple platforms. Metal is enabled by
 default on Apple platforms, with its shader library embedded in the binary.
-Disable both for a CPU-only build:
+CUDA is opt-in because ggml CUDA kernel compiles are expensive; pin
+`CMAKE_CUDA_ARCHITECTURES` to your GPU when enabling it. Disable GPU backends
+for a CPU-only build:
 
 ```sh
 cmake -S . -B build-cpu -G Ninja \
   -DTURNSENSE_VULKAN=OFF -DTURNSENSE_METAL=OFF
+
+# CUDA example (sm_75 = Turing, e.g. NVIDIA T600):
+cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DTURNSENSE_CUDA=ON -DTURNSENSE_VULKAN=OFF \
+  -DCMAKE_CUDA_ARCHITECTURES=75-real
 ```
 
 Useful options:
@@ -52,6 +59,7 @@ Useful options:
 |---|---:|---|
 | `TURNSENSE_VULKAN` | `ON` except Apple | Build ggml's Vulkan backend |
 | `TURNSENSE_METAL` | `ON` on Apple | Build ggml's Metal backend |
+| `TURNSENSE_CUDA` | `OFF` | Build ggml's CUDA backend |
 | `TURNSENSE_BUILD_CLI` | `ON` | Build `turnsense_cli` |
 | `TURNSENSE_BUILD_QUANTIZER` | `ON` | Build `turnsense_quantize` |
 | `TURNSENSE_BUILD_TESTS` | `ON` | Build tests and parity helper |
@@ -112,6 +120,10 @@ echo "I think we should" | ./build/turnsense_cli \
 # On macOS:
 ./build/turnsense_cli --model models/turnsense-f32.gguf \
   --backend metal --json "I think we should go now."
+
+# CUDA build:
+./build-cuda/turnsense_cli --model models/turnsense-f32.gguf \
+  --backend cuda --json "I think we should go now."
 ```
 
 `label=0` means `NON_EOU`; `label=1` means `EOU`. Applications should generally
@@ -179,6 +191,8 @@ Compare the native F32 runtime with its source model:
 python validate_parity.py
 python validate_parity.py --helper build-vulkan/test_parity_helper \
   --vulkan --fp32-tolerance 1e-3
+python validate_parity.py --helper build-cuda/test_parity_helper \
+  --cuda --fp32-tolerance 1e-3
 
 # Also compare Q8_0 directly against the native F32 baseline
 python validate_parity.py --helper build/test_parity_helper \
@@ -191,8 +205,10 @@ Measured maximum absolute probability differences on the bundled fixtures:
 |---|---|---:|---|
 | CPU F32 | FP32 ONNX | `9.84e-7` | identical |
 | Vulkan F32 | FP32 ONNX | `5.69e-4` | identical |
+| CUDA F32 | FP32 ONNX | `1.32e-4` | identical |
 | CPU Q8_0 | native CPU F32 | `0.04161` | identical |
 | Vulkan Q8_0 | native Vulkan F32 | `0.01413` | identical |
+| CUDA Q8_0 | native CUDA F32 | `0.03729` | identical |
 
 The Q8_0 gate is `0.05` absolute probability drift plus classification parity.
 The dynamically quantized ONNX graph is retained only as an independent

@@ -17,6 +17,7 @@ else()
 endif()
 option(TURNSENSE_VULKAN "Enable Vulkan GPU backend" ${_TURNSENSE_DEFAULT_VULKAN})
 option(TURNSENSE_METAL "Enable Metal GPU backend" ${_TURNSENSE_DEFAULT_METAL})
+option(TURNSENSE_CUDA "Enable CUDA GPU backend" OFF)
 option(TURNSENSE_INSTALL "Generate install targets" ON)
 option(TURNSENSE_BUILD_CLI "Build CLI tool" ON)
 option(TURNSENSE_BUILD_QUANTIZER "Build native GGUF quantizer" ON)
@@ -38,7 +39,7 @@ set(GGML_OPENMP ON CACHE BOOL "" FORCE)
 set(GGML_VULKAN ${TURNSENSE_VULKAN} CACHE BOOL "" FORCE)
 set(GGML_METAL ${TURNSENSE_METAL} CACHE BOOL "" FORCE)
 set(GGML_METAL_EMBED_LIBRARY ${TURNSENSE_METAL} CACHE BOOL "" FORCE)
-set(GGML_CUDA OFF CACHE BOOL "" FORCE)
+set(GGML_CUDA ${TURNSENSE_CUDA} CACHE BOOL "" FORCE)
 set(GGML_SYCL OFF CACHE BOOL "" FORCE)
 set(GGML_BLAS OFF CACHE BOOL "" FORCE)
 set(GGML_CANN OFF CACHE BOOL "" FORCE)
@@ -66,6 +67,12 @@ if(TURNSENSE_METAL AND TARGET ggml-metal)
 else()
     set(TURNSENSE_HAS_METAL FALSE)
 endif()
+if(TURNSENSE_CUDA AND TARGET ggml-cuda)
+    set(TURNSENSE_HAS_CUDA TRUE)
+    message(STATUS "TurnSense CUDA backend: enabled")
+else()
+    set(TURNSENSE_HAS_CUDA FALSE)
+endif()
 
 add_library(turnsense
     src/turnsense.cpp
@@ -90,6 +97,9 @@ if(TURNSENSE_HAS_VULKAN)
 endif()
 if(TURNSENSE_HAS_METAL)
     target_compile_definitions(turnsense PRIVATE TURNSENSE_HAS_METAL)
+endif()
+if(TURNSENSE_HAS_CUDA)
+    target_compile_definitions(turnsense PRIVATE TURNSENSE_HAS_CUDA)
 endif()
 set_target_properties(turnsense PROPERTIES
     C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
@@ -172,6 +182,18 @@ if(TURNSENSE_BUILD_TESTS)
                             --quantized ${TURNSENSE_QUANTIZED_MODEL_PATH}
                             --vulkan)
                     set_tests_properties(q8_0_vulkan_parity PROPERTIES TIMEOUT 600)
+                endif()
+                if(TURNSENSE_HAS_CUDA)
+                    add_test(NAME q8_0_cuda_parity
+                        COMMAND ${Python3_EXECUTABLE}
+                            ${CMAKE_CURRENT_SOURCE_DIR}/validate_parity.py
+                            --helper $<TARGET_FILE:test_parity_helper>
+                            --fixture ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/onnx_reference.json
+                            --fp32 ${TURNSENSE_MODEL_PATH}
+                            --fp32-tolerance 1e-3
+                            --quantized ${TURNSENSE_QUANTIZED_MODEL_PATH}
+                            --cuda)
+                    set_tests_properties(q8_0_cuda_parity PROPERTIES TIMEOUT 600)
                 endif()
             endif()
         endif()

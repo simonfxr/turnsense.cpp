@@ -7,7 +7,7 @@
 
 static void usage(const char *program) {
     fprintf(stderr,
-            "Usage: %s --model MODEL.gguf [--backend auto|cpu|vulkan|metal] "
+            "Usage: %s --model MODEL.gguf [--backend auto|cpu|vulkan|metal|cuda] "
             "[--threads N] [--json] TEXT\n"
             "       echo 'transcript' | %s --model MODEL.gguf [options]\n",
             program, program);
@@ -30,6 +30,8 @@ int main(int argc, char **argv) {
                 params.backend = TURNSENSE_BACKEND_VULKAN;
             else if (strcmp(value, "metal") == 0)
                 params.backend = TURNSENSE_BACKEND_METAL;
+            else if (strcmp(value, "cuda") == 0)
+                params.backend = TURNSENSE_BACKEND_CUDA;
             else {
                 fprintf(stderr, "invalid backend: %s\n", value);
                 return 2;

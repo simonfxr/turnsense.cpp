@@ -10,8 +10,8 @@ import subprocess
 from pathlib import Path
 
 
-def run(helper: Path, model: Path, token_ids: list[int], vulkan: bool) -> list[float]:
-    backend = ["--vulkan"] if vulkan else []
+def run(helper: Path, model: Path, token_ids: list[int], backend_flag: str | None) -> list[float]:
+    backend = [backend_flag] if backend_flag else []
     process = subprocess.run(
         [str(helper), *backend, str(model), *(str(value) for value in token_ids)],
         check=True, capture_output=True, text=True,
@@ -38,7 +38,14 @@ def main() -> None:
     parser.add_argument("--fp32-tolerance", type=float, default=1e-6)
     parser.add_argument("--quantized-tolerance", type=float, default=5.0e-2)
     parser.add_argument("--vulkan", action="store_true")
+    parser.add_argument("--cuda", action="store_true")
     args = parser.parse_args()
+
+    backend_flag = None
+    if args.vulkan:
+        backend_flag = "--vulkan"
+    elif args.cuda:
+        backend_flag = "--cuda"
 
     fixture = json.loads(args.fixture.read_text())
     failures: list[str] = []
@@ -47,7 +54,7 @@ def main() -> None:
     print(f"fp32 ({args.fp32}) against ONNX Runtime:")
     for sample in fixture["samples"]:
         expected = sample["fp32_probabilities"]
-        actual = run(args.helper, args.fp32, sample["token_ids"], args.vulkan)
+        actual = run(args.helper, args.fp32, sample["token_ids"], backend_flag)
         fp32_results[sample["name"]] = actual
         delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True))
         maximum = max(maximum, delta)
@@ -66,7 +73,7 @@ def main() -> None:
         print(f"q8_0 ({args.quantized}) against native F32:")
         for sample in fixture["samples"]:
             expected = fp32_results[sample["name"]]
-            actual = run(args.helper, args.quantized, sample["token_ids"], args.vulkan)
+            actual = run(args.helper, args.quantized, sample["token_ids"], backend_flag)
             delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True))
             maximum = max(maximum, delta)
             expected_label = int(expected[1] > expected[0])
