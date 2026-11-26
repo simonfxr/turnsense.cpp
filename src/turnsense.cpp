@@ -1225,4 +1225,87 @@ TURNSENSE_API const char *turnsense_model_info(const turnsense_ctx *ctx) {
     return ctx->model_info;
 }
 
+/* ── Memory accounting ─────────────────────────────────────────── */
+
+TURNSENSE_API int turnsense_mem_usage_get(const turnsense_ctx *ctx, turnsense_mem_usage *usage) {
+    clear_error();
+    if (!usage) {
+        set_error("usage is NULL");
+        return -1;
+    }
+    memset(usage, 0, sizeof(*usage));
+    if (!ctx) {
+        set_error("ctx is NULL");
+        return -1;
+    }
+
+    const std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+    struct ggml_backend_dev_props props = {};
+    ggml_backend_dev_get_props(ggml_backend_get_device(ctx->backend), &props);
+    const bool primary_is_cpu = props.type == GGML_BACKEND_DEVICE_TYPE_CPU;
+    const int64_t weight_bytes = (int64_t)ggml_backend_buffer_get_size(ctx->buf_weights);
+    const int64_t sched_primary =
+        (int64_t)ggml_backend_sched_get_buffer_size(ctx->sched, ctx->backend);
+    int64_t sched_fallback = 0;
+    if (ctx->backend_cpu && ctx->backend_cpu != ctx->backend) {
+        sched_fallback = (int64_t)ggml_backend_sched_get_buffer_size(ctx->sched, ctx->backend_cpu);
+    }
+    const int64_t sched_host = (primary_is_cpu ? sched_primary : 0) + sched_fallback;
+
+    /* Fixed tokenizer allowance, not a measurement of live heap allocations. */
+    const int64_t tokenizer_bytes = TS_VOCAB * 8 + 32768 * 16;
+    usage->abi_version = TURNSENSE_MEM_ABI_VERSION;
+    usage->weight_bytes = weight_bytes;
+    usage->sched_bytes = sched_primary + sched_fallback;
+    usage->host_bytes = (int64_t)sizeof(turnsense_ctx) +
+                        (int64_t)ggml_get_mem_size(ctx->ctx_weights) + tokenizer_bytes + sched_host;
+    usage->device_bytes = primary_is_cpu ? 0 : weight_bytes + sched_primary;
+    snprintf(usage->device_backend, sizeof(usage->device_backend), "%s", ctx->backend_str);
+    if (props.name) {
+        snprintf(usage->device_name, sizeof(usage->device_name), "%s", props.name);
+    }
+    usage->device_free = (uint64_t)props.memory_free;
+    usage->device_total = (uint64_t)props.memory_total;
+
+    return 0;
+}
+
+TURNSENSE_API int turnsense_mem_estimate(const char *model_path, int64_t *out_bytes) {
+    clear_error();
+    if (!out_bytes) {
+        set_error("out_bytes is NULL");
+        return -1;
+    }
+    *out_bytes = 0;
+    if (!model_path || model_path[0] == '\0') {
+        set_error("model_path is NULL/empty");
+        return -1;
+    }
+
+    struct gguf_init_params gp = {};
+    gp.no_alloc = true;
+    gp.ctx = NULL;
+
+    struct gguf_context *gguf_ctx = gguf_init_from_file(model_path, gp);
+    if (!gguf_ctx) {
+        set_error("Failed to read GGUF metadata: %s", model_path);
+        return -1;
+    }
+
+    const int64_t n_tensors = gguf_get_n_tensors(gguf_ctx);
+    int64_t total = 0;
+    for (int64_t i = 0; i < n_tensors; i++) {
+        const uint64_t tensor_bytes = gguf_get_tensor_size(gguf_ctx, i);
+        if (tensor_bytes > (uint64_t)(INT64_MAX - total)) {
+            gguf_free(gguf_ctx);
+            set_error("GGUF tensor byte total exceeds INT64_MAX");
+            return -1;
+        }
+        total += (int64_t)tensor_bytes;
+    }
+    gguf_free(gguf_ctx);
+    *out_bytes = total;
+    return 0;
+}
+
 } /* extern "C" */

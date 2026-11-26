@@ -1,7 +1,7 @@
-/* test_api.c — API validation tests for TurnSense (no model required)
+/* test_api.c — API validation tests for TurnSense
  *
- * Tests exercise the public C ABI without requiring a .gguf model file.
- * All tests verify error handling, parameter validation, and diagnostics.
+ * API error handling and diagnostics do not require a model. Additional
+ * integration checks run when a GGUF model is configured.
  */
 
 #include "turnsense.h"
@@ -267,7 +267,84 @@ static void test_tokenize_null_ctx(void) {
     }
 }
 
+/* ── Memory accounting ───────────────────────────────────────────── */
+
+static void test_mem_usage_errors(void) {
+    TEST("mem_usage_errors");
+    turnsense_mem_usage usage;
+    const unsigned char zero[sizeof(usage)] = {0};
+    memset(&usage, 0xff, sizeof(usage));
+    if (turnsense_mem_usage_get(NULL, &usage) != -1 || memcmp(&usage, zero, sizeof(usage)) != 0 ||
+        !turnsense_last_error()[0]) {
+        FAIL("expected a zeroed usage struct and diagnostic for NULL context");
+    } else if (turnsense_mem_usage_get(NULL, NULL) != -1 || !turnsense_last_error()[0]) {
+        FAIL("expected an error for NULL usage output");
+    } else {
+        PASS();
+    }
+}
+
+static void test_mem_estimate_errors(void) {
+    TEST("mem_estimate_errors");
+    const char *missing_path = "/nonexistent/turnsense.gguf";
+    const char *paths[] = {NULL, "", missing_path};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        int64_t bytes = -1;
+        if (turnsense_mem_estimate(paths[i], &bytes) != -1 || bytes != 0 ||
+            !turnsense_last_error()[0]) {
+            FAIL("expected zero bytes and a diagnostic for invalid model path");
+            return;
+        }
+    }
+    if (turnsense_mem_estimate(missing_path, NULL) != -1 ||
+        !strstr(turnsense_last_error(), "out_bytes")) {
+        FAIL("expected an error for NULL estimate output");
+    } else {
+        PASS();
+    }
+}
+
 #ifdef TURNSENSE_MODEL_PATH
+static void test_model_memory_accounting(void) {
+    TEST("model_memory_accounting_cpu");
+    turnsense_params params = turnsense_default_params();
+    params.model_path = TURNSENSE_MODEL_PATH;
+    params.backend = TURNSENSE_BACKEND_CPU;
+    int64_t estimate = -1;
+    if (turnsense_mem_estimate(params.model_path, &estimate) != 0 || estimate <= 0) {
+        FAIL("expected a positive weight estimate from GGUF metadata");
+        return;
+    }
+    turnsense_ctx *ctx = turnsense_load(&params);
+    if (!ctx) {
+        FAIL(turnsense_last_error());
+        return;
+    }
+
+    turnsense_mem_usage before, after;
+    if (turnsense_mem_usage_get(ctx, NULL) != -1) {
+        FAIL("expected an error for NULL usage output on a loaded context");
+    } else if (turnsense_mem_usage_get(ctx, &before) != 0) {
+        FAIL(turnsense_last_error());
+    } else if (before.abi_version != TURNSENSE_MEM_ABI_VERSION ||
+               strcmp(before.device_backend, "CPU") != 0 || before.device_bytes != 0 ||
+               before.weight_bytes < estimate || before.host_bytes <= before.sched_bytes ||
+               before.host_bytes - before.sched_bytes >= before.weight_bytes) {
+        FAIL("CPU weights should be reported separately from host overhead and device bytes");
+    } else if (turnsense_predict_text(ctx, "Hello").label == -1) {
+        FAIL(turnsense_last_error());
+    } else if (turnsense_mem_usage_get(ctx, &after) != 0) {
+        FAIL(turnsense_last_error());
+    } else if (after.sched_bytes <= 0 || after.device_bytes != 0 ||
+               after.weight_bytes != before.weight_bytes ||
+               after.host_bytes - before.host_bytes != after.sched_bytes - before.sched_bytes) {
+        FAIL("CPU scratch should be counted in host bytes after inference");
+    } else {
+        PASS();
+    }
+    turnsense_free(ctx);
+}
+
 typedef struct {
     turnsense_ctx *ctx;
     int ok;
@@ -385,7 +462,10 @@ int main(int argc, char **argv) {
     test_model_info_null();
     test_set_tokenizer_null_ctx();
     test_tokenize_null_ctx();
+    test_mem_usage_errors();
+    test_mem_estimate_errors();
 #ifdef TURNSENSE_MODEL_PATH
+    test_model_memory_accounting();
     test_model_integration();
     test_concurrent_context();
 #endif

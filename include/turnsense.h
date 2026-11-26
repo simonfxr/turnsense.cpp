@@ -152,6 +152,65 @@ TURNSENSE_API const char *turnsense_model_info(const turnsense_ctx *ctx);
 /* Return version string, e.g. "1.0.0". Static storage. */
 TURNSENSE_API const char *turnsense_version(void);
 
+/* ── Memory accounting ────────────────────────────────────────────── */
+
+#define TURNSENSE_MEM_ABI_VERSION 1
+
+/*
+ * turnsense_mem_usage accounts for selected allocations of a loaded context.
+ *
+ *   weight_bytes:   model weight buffer size on the primary backend.
+ *   sched_bytes:    current scheduler scratch buffers across all backends.
+ *                   May be zero before inference and grow as graphs are allocated.
+ *   host_bytes:     CPU scheduler scratch, weight metadata, the context struct,
+ *                   and a fixed allowance for tokenizer memory (not measured).
+ *                   Excludes weights even on CPU: add weight_bytes separately
+ *                   when the primary backend is CPU.
+ *   device_bytes:   weights and scheduler scratch on the primary non-CPU backend,
+ *                   excluding CPU fallback scratch. Zero on CPU.
+ *
+ * Scheduler scratch is already split between host_bytes and device_bytes; do
+ * not add sched_bytes again. Placement follows backend assignment, not physical
+ * RAM/VRAM residency (for example, an accelerator may use unified memory).
+ * The totals omit other allocations such as scheduler bookkeeping, backend
+ * internals and temporary memory. They are not process RSS or peak usage.
+ *
+ * The backend identity fields report which GGML backend owns the weights:
+ *   device_backend: backend name string (e.g. "Vulkan", "Metal", "CPU")
+ *   device_name:    GGML device name (empty if unavailable)
+ *   device_free:    free bytes reported by the primary device (0 if unavailable)
+ *   device_total:   total bytes reported by the primary device (0 if unavailable)
+ */
+typedef struct {
+    int      abi_version;
+    int64_t  weight_bytes;
+    int64_t  sched_bytes;
+    int64_t  host_bytes;
+    int64_t  device_bytes;
+    char     device_backend[64];
+    char     device_name[128];
+    uint64_t device_free;
+    uint64_t device_total;
+} turnsense_mem_usage;
+
+/*
+ * Query memory usage of a loaded context. Returns 0 on success, -1 on error.
+ * On error the usage struct is zeroed if non-NULL.
+ * Check turnsense_last_error() for details.
+ */
+TURNSENSE_API int turnsense_mem_usage_get(const turnsense_ctx *ctx, turnsense_mem_usage *usage);
+
+/*
+ * Estimate weight bytes from GGUF metadata without loading tensor data or
+ * validating that the file is a loadable TurnSense model. Returns 0 on success
+ * with the sum of the tensor byte sizes written to *out_bytes. Returns -1 on
+ * error and sets *out_bytes to zero if non-NULL. Check turnsense_last_error()
+ * for details.
+ *
+ * Actual backend allocations may include padding not counted by the estimate.
+ */
+TURNSENSE_API int turnsense_mem_estimate(const char *model_path, int64_t *out_bytes);
+
 #ifdef __cplusplus
 }
 #endif

@@ -11,5 +11,7 @@ TURNSENSE_1.0 {
         turnsense_backend_name;
         turnsense_model_info;
         turnsense_version;
+        turnsense_mem_usage_get;
+        turnsense_mem_estimate;
     local: *;
 };
